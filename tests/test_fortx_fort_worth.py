@@ -599,7 +599,7 @@ def test_attachment_cancellations_after_next_date_is_gone():
         DISCIPLINARY_URL,
     )
     cancelled_dates = spider._parse_event_page(page)
-    assert cancelled_dates == {
+    assert set(cancelled_dates) == {
         date(2026, 1, 28),
         date(2026, 1, 29),
         date(2026, 3, 12),
@@ -612,7 +612,7 @@ def test_attachment_cancellations_after_next_date_is_gone():
 
 
 @freeze_time("2026-10-02")
-def test_attachments_are_not_added_to_links():
+def test_attachments_are_not_added_to_held_meetings():
     spider = FortxFortWorthBoardsSpider()
     detail = fixture("fortx_Fort_Worth_Boards_disciplinary_details.json")
     page = fixture(
@@ -623,6 +623,60 @@ def test_attachments_are_not_added_to_links():
 
     assert meeting["status"] == PASSED
     assert meeting["links"] == [{"title": "Meeting Details", "href": DISCIPLINARY_URL}]
+
+
+@freeze_time("2026-10-02")
+def test_cancellation_attachment_is_added_to_links():
+    spider = FortxFortWorthBoardsSpider()
+    detail = fixture("fortx_Fort_Worth_Boards_disciplinary_details.json")
+    page = fixture(
+        "fortx_Fort_Worth_Boards_disciplinary_page_after_next_date.html",
+        DISCIPLINARY_URL,
+    )
+    meeting = run_meeting(spider, detail, datetime(2026, 10, 1, 9), page)[0]
+
+    assert meeting["status"] == CANCELLED
+    assert meeting["links"] == [
+        {"title": "Meeting Details", "href": DISCIPLINARY_URL},
+        {
+            "title": "10-01-2026-Canceled-1st-Public-Notice-Eric-Muhammad.pdf",
+            "href": "https://www.fortworthtexas.gov/files/assets/public/v/2/city-secretary/documents/calendar/2026-agendas/appeal-hearing/10-01-2026-canceled-1st-public-notice-eric-muhammad.pdf",  # noqa
+        },
+    ]
+
+
+def test_cancellation_links():
+    spider = FortxFortWorthBoardsSpider()
+    cancellations = spider._parse_event_page(
+        event_page("""<p class="event-date">Next date: Monday, October 05, 2026</p>
+        <p>HEARING CANCELED</p>
+        <a class="document" href="/files/a.pdf">10-16-2025 CANCELED TIF 13 Agenda</a>
+        <a class="document" href="/files/a.pdf">10-16-2025 CANCELED TIF 13 Agenda</a>
+        <a class="document" href="/files/b.pdf"
+            >11-02-2026-11-03-2026 Canceled Hearing</a>
+        <a class="document" href="/files/c.pdf"
+            >10-08-2026 Agenda Postponed to 10-22-2026</a>""")
+    )
+    base = "https://www.fortworthtexas.gov/files/"
+    hearing = {
+        "title": "11-02-2026-11-03-2026 Canceled Hearing",
+        "href": base + "b.pdf",
+    }
+    assert cancellations == {
+        # Header notices have no attachment, and duplicates are listed once
+        date(2026, 10, 5): [],
+        date(2025, 10, 16): [
+            {"title": "10-16-2025 CANCELED TIF 13 Agenda", "href": base + "a.pdf"}
+        ],
+        date(2026, 11, 2): [hearing],
+        date(2026, 11, 3): [hearing],
+        date(2026, 10, 8): [
+            {
+                "title": "10-08-2026 Agenda Postponed to 10-22-2026",
+                "href": base + "c.pdf",
+            }
+        ],
+    }
 
 
 def event_page(body):
@@ -648,7 +702,7 @@ def test_attachment_cancellations():
         <a class="document" href="/files/e.pdf">Canceled Guide for Speakers</a>
         <a class="document" href="/files/f.pdf">12-02-202 Canceled Agenda</a>
         """))
-    assert cancelled_dates == {
+    assert set(cancelled_dates) == {
         date(2025, 10, 16),
         date(2026, 1, 26),
         date(2026, 3, 31),
@@ -685,7 +739,11 @@ def test_postponed_attachment_only_cancels_the_source_date():
             >11-02-2026-11-03-2026 Canceled Hearing</a>""")
     )
     # A cancellation keeps every date it names
-    assert cancelled_dates == {date(2026, 10, 8), date(2026, 11, 2), date(2026, 11, 3)}
+    assert set(cancelled_dates) == {
+        date(2026, 10, 8),
+        date(2026, 11, 2),
+        date(2026, 11, 3),
+    }
 
 
 def test_header_notice_without_date_uses_next_date():
@@ -696,7 +754,7 @@ def test_header_notice_without_date_uses_next_date():
         <p>HEARING CANCELED</p>"""
         )
     )
-    assert cancelled_dates == {date(2026, 10, 5)}
+    assert cancelled_dates == {date(2026, 10, 5): []}
 
 
 def test_header_ignores_body_text():
@@ -706,7 +764,7 @@ def test_header_ignores_body_text():
         <h2 class="sub-title">Details</h2>
         <p>Meetings may be canceled for lack of a quorum.</p>"""
     )
-    assert spider._parse_event_page(page) == set()
+    assert spider._parse_event_page(page) == {}
 
 
 @freeze_time("2026-09-15")
