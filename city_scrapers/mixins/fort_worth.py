@@ -232,9 +232,17 @@ class FortWorthMixin(CityScrapersSpider, metaclass=FortWorthMixinMeta):
         for meeting, is_cancelled in self._pending_meetings.pop(link, []):
             yield self._finalize_meeting(meeting, is_cancelled)
 
-    def _finalize_meeting(self, meeting, is_cancelled, cancelled_dates=None):
-        if cancelled_dates:
-            is_cancelled = is_cancelled or meeting["start"].date() in cancelled_dates
+    def _finalize_meeting(self, meeting, is_cancelled, cancellations=None):
+        """
+        cancellations maps each cancelled date on the event page to the
+        attachments announcing it, which are added to that meeting's links.
+        """
+        doc_links = (cancellations or {}).get(meeting["start"].date())
+        if doc_links is not None:
+            is_cancelled = True
+            for link in doc_links:
+                if link not in meeting["links"]:
+                    meeting["links"].append(dict(link))
         meeting["status"] = self._parse_status(meeting, is_cancelled)
         meeting["id"] = self._get_id(meeting)
         return meeting
@@ -334,7 +342,10 @@ class FortWorthMixin(CityScrapersSpider, metaclass=FortWorthMixinMeta):
 
     def _parse_event_page(self, response):
         """
-        Returns the set of cancelled dates on an event page.
+        Returns the cancelled dates on an event page, mapped to the links of
+        the attachments that announce them, e.g. {date(2025, 10, 16):
+        [{"title": "10-16-2025 CANCELED TIF 13 Agenda", "href": "..."}]}.
+        Dates cancelled only by a header notice map to an empty list.
 
         The page is shared by every date of the event. A date counts as
         cancelled when an attachment for it says so, e.g. "10-16-2025
@@ -347,7 +358,7 @@ class FortWorthMixin(CityScrapersSpider, metaclass=FortWorthMixinMeta):
         if not isinstance(response, TextResponse):
             return None
 
-        cancelled_dates = set()
+        cancellations = defaultdict(list)
         for doc in response.css("a.document"):
             text = " ".join(" ".join(doc.xpath("./text()").getall()).split())
             title = doc.attrib.get("title", "")
@@ -361,7 +372,13 @@ class FortWorthMixin(CityScrapersSpider, metaclass=FortWorthMixinMeta):
                     or self._parse_document_dates(title)
                     or self._parse_document_dates(filename)
                 )
-                cancelled_dates.update(self._source_dates(doc_dates, parts))
+                link = {
+                    "title": text or title or filename,
+                    "href": response.urljoin(href),
+                }
+                for doc_date in self._source_dates(doc_dates, parts):
+                    if link not in cancellations[doc_date]:
+                        cancellations[doc_date].append(link)
 
         header = response.xpath("//h1[contains(@class, 'oc-page-title')]/..")
         if header:
@@ -377,16 +394,17 @@ class FortWorthMixin(CityScrapersSpider, metaclass=FortWorthMixinMeta):
             )
             for notice in filter(self.cancel_re.search, notices):
                 if notice_dates := self._parse_notice_dates(notice):
-                    cancelled_dates.update(self._source_dates(notice_dates, [notice]))
+                    for notice_date in self._source_dates(notice_dates, [notice]):
+                        cancellations.setdefault(notice_date, [])
                 elif next_date:
-                    cancelled_dates.add(next_date)
-                elif not cancelled_dates:
+                    cancellations.setdefault(next_date, [])
+                elif not cancellations:
                     self.logger.warning(
                         f"Cancellation notice {notice!r} on {response.url} could "
                         "not be matched to a meeting date"
                     )
 
-        return cancelled_dates
+        return dict(cancellations)
 
     def _source_dates(self, dates, texts):
         # "10/15/2026 meeting rescheduled to 10/20/2026" moves the meeting
